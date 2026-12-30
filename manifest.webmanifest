@@ -1,12 +1,12 @@
 {
-  "name": "Reiseliste Becca",
+  "name": "Reiseliste",
   "short_name": "Reiseliste",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "background_color": "#f4f1eb",
   "theme_color": "#f4f1eb",
-  "description": "Einfache Reise-Checkliste zum Abhaken auf dem Handy.",
+  "description": "Persönliche Reise-Checkliste für das Handy.",
   "icons": [
     {
       "src": "icon-192.png",
