@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#f4f1eb">
+  <meta name="referrer" content="no-referrer">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Reiseliste">
@@ -159,6 +160,11 @@
     .manage{margin:20px 4px 0;color:var(--muted);font-size:14px}
     .manage summary{cursor:pointer;padding:12px 0}
     .save-error{background:#fbe8e5;color:#783930;border-radius:10px;padding:10px;font-size:14px;margin:12px 0}
+    .setup-input{display:block;width:100%;min-height:82px;padding:12px;margin:10px 0;border:1px solid var(--line);border-radius:12px;background:#fff;color:var(--ink);font:inherit;font-size:16px;resize:vertical}
+    .setup-note{margin:12px 0;padding:14px;background:var(--accent-soft);border-radius:14px;font-size:14px;line-height:1.45}
+    .setup-note button{width:100%;margin-top:10px}
+    .import-card details{margin-top:16px;color:var(--muted);font-size:14px}
+    .import-card summary{cursor:pointer;padding:6px 0}
     @media (max-width:460px){
       .wrap{padding-left:10px;padding-right:10px}
       h1{font-size:25px}
@@ -190,10 +196,22 @@
     <div id="saveError" role="alert" class="save-error" hidden></div>
     <section id="importCard" class="import-card">
       <h2>Deine persönliche Reiseliste</h2>
-      <p>Wähle deine private JSON-Datei. Die Liste wird nur in dieser App auf diesem Gerät gespeichert und nicht an einen Server gesendet.</p>
-      <button id="importStart" class="action primary" type="button">Reiseliste laden</button>
+      <p>Öffne deinen persönlichen Einrichtungslink. Wenn du die App bereits auf dem Home-Bildschirm hast, kopiere den Link und tippe unten.</p>
+      <button id="pasteSetup" class="action primary" type="button">Einrichtungslink einfügen</button>
+      <div id="manualSetup" hidden>
+        <label for="setupInput">Link hier einfügen:</label>
+        <textarea id="setupInput" class="setup-input" rows="3" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Hier tippen und Einfügen wählen"></textarea>
+        <button id="loadSetup" class="action primary" type="button">Meine Reiseliste öffnen</button>
+      </div>
+      <details><summary>Alternativ Sicherungsdatei laden</summary><button id="importStart" class="action" type="button">Datei auswählen</button></details>
     </section>
     <input id="fileInput" type="file" accept=".json,application/json" hidden>
+    <div id="setupNote" class="setup-note" hidden>
+      <strong>Deine Reiseliste ist eingerichtet.</strong>
+      <div>Wenn du sie auf dem Home-Bildschirm möchtest, tippe in Safari auf Teilen und dann «Zu Home-Bildschirm hinzufügen». Sollte sie beim ersten Start noch leer sein, füge den persönlichen Link dort einmal ein.</div>
+      <button id="copySetup" class="action" type="button">Link für den ersten Start kopieren</button>
+      <button id="hideSetup" class="action" type="button">Verstanden</button>
+    </div>
     <div id="sections"></div>
     <div id="message" class="message" aria-live="polite"></div>
 
@@ -206,6 +224,7 @@
       <p>Du kannst eine persönliche Sicherung auf deinem Gerät speichern. Sie enthält deine Liste und alle Häkchen.</p>
       <button id="backup" class="action" type="button">Sicherung speichern</button>
       <button id="importAgain" class="action" type="button">Liste oder Sicherung laden</button>
+      <button id="setupAgain" class="action" type="button">Persönlichen Einrichtungslink verwenden</button>
     </details>
   </main>
 
@@ -351,8 +370,112 @@
 
     const fileInput=document.getElementById("fileInput");
     const errorEl=document.getElementById("saveError");
+    const importCard=document.getElementById("importCard");
+    const manualSetup=document.getElementById("manualSetup");
+    const setupInput=document.getElementById("setupInput");
+    const setupNote=document.getElementById("setupNote");
+    let privateSetupLink="";
+    let busy=false;
     function showError(msg){errorEl.textContent=msg;errorEl.hidden=!msg;}
     function chooseFile(){fileInput.click();}
+    function normalize(text){
+      return text.normalize("NFKD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^\p{L}\p{N}]+/gu,"");
+    }
+    function migrateState(nextList){
+      const next={checked:{},closed:{}};
+      // Retain unambiguous matches only; never apply old positions to a different list.
+      for(let si=0;si<nextList.length;si++){
+        const prevIndex=LIST.findIndex(s=>s.title===nextList[si].title);
+        if(prevIndex<0)continue;
+        if(state.closed[prevIndex])next.closed[si]=true;
+        const oldItems=LIST[prevIndex].items;
+        const used=new Set();
+        nextList[si].items.forEach((item,ii)=>{
+          const oldIndex=oldItems.findIndex((old,j)=>!used.has(j)&&normalize(old)===normalize(item));
+          if(oldIndex>=0){
+            used.add(oldIndex);
+            if(state.checked[key(prevIndex,oldIndex)])next.checked[key(si,ii)]=true;
+          }
+        });
+      }
+      return next;
+    }
+    function applyList(parsed){
+      if(!parsed || parsed.format!=="reiseliste-local-v1" || !validList(parsed.sections))throw Error("Ungültige Liste");
+      const nextList=parsed.sections.map(s=>({title:s.title,items:[...s.items]}));
+      const sameList=JSON.stringify(nextList)===JSON.stringify(LIST);
+      const hadChecks=Object.values(state.checked).some(Boolean);
+      const changed=LIST.length>0&&!sameList;
+      if(parsed.state && (LIST.length||hadChecks) && !confirm("Liste und Häkchen aus dieser Sicherung übernehmen?"))return false;
+      if(!parsed.state && changed && hadChecks && !confirm("Aktualisierte Liste laden? Passende Häkchen werden übernommen. Bei geänderten Einträgen können Häkchen verloren gehen."))return false;
+      if(!parsed.state && !LIST.length && hadChecks && !confirm("Die ältere Liste ist nicht mehr gespeichert. Aus Sicherheitsgründen lassen sich ihre alten Häkchen nicht sicher zuordnen. Neue Liste trotzdem einrichten?"))return false;
+      const nextState=parsed.state?cleanState(parsed.state):(sameList?state:(LIST.length?migrateState(nextList):{checked:{},closed:{}}));
+      // A failed local write must not replace the visible checklist.
+      localStorage.setItem(LIST_KEY,JSON.stringify(nextList));
+      LIST=nextList;
+      state.checked=nextState.checked;state.closed=nextState.closed;
+      showError("");
+      saveState();
+      render();
+      messageEl.textContent="Deine Liste wurde eingerichtet.";
+      return true;
+    }
+    async function decodeSetup(raw){
+      const text=String(raw||"").trim();
+      if(text.length>12000)throw Error("Link zu lang");
+      let hash=text.startsWith("#")?text:new URL(text).hash;
+      const match=hash.match(/^#reiseliste=g1\.([A-Za-z0-9_-]+)$/);
+      if(!match)throw Error("Ungültiger Einrichtungslink");
+      if(!("DecompressionStream" in window))throw Error("Dieser Browser unterstützt die Einrichtung nicht.");
+      const encoded=match[1].replace(/-/g,"+").replace(/_/g,"/");
+      const data=Uint8Array.from(atob(encoded.padEnd(Math.ceil(encoded.length/4)*4,"=")),c=>c.charCodeAt(0));
+      const reader=new Blob([data]).stream().pipeThrough(new DecompressionStream("gzip")).getReader();
+      const chunks=[];let size=0;
+      try{
+        while(true){
+          const {value,done}=await reader.read();if(done)break;
+          size+=value.length;if(size>2000000)throw Error("Liste zu gross");chunks.push(value);
+        }
+      }finally{await reader.cancel().catch(()=>{});}
+      const parsed=JSON.parse(await new Blob(chunks).text());
+      return {parsed,hash};
+    }
+    async function activate(raw){
+      if(busy)return;
+      busy=true;
+      try{
+        const decoded=await decodeSetup(raw);
+        if(!applyList(decoded.parsed))return;
+        privateSetupLink=location.origin+location.pathname+decoded.hash;
+        setupInput.value="";
+        manualSetup.hidden=true;
+        setupNote.hidden=window.navigator.standalone===true || window.matchMedia("(display-mode: standalone)").matches;
+        // The private data is never part of a network request; remove the fragment after reading.
+        if(location.hash.startsWith("#reiseliste="))history.replaceState(null,"",location.pathname+location.search);
+      }catch(error){
+        showError("Der Einrichtungslink konnte nicht gelesen werden. Bitte kopiere den vollständigen persönlichen Link und versuche es nochmals.");
+        importCard.hidden=false;manualSetup.hidden=false;
+      }finally{busy=false;}
+    }
+    document.getElementById("pasteSetup").addEventListener("click",async()=>{
+      manualSetup.hidden=false;
+      try {
+        const value=await navigator.clipboard.readText();
+        if(value){setupInput.value=value;await activate(value);}
+        else setupInput.focus();
+      }catch{setupInput.focus();}
+    });
+    document.getElementById("loadSetup").addEventListener("click",()=>activate(setupInput.value));
+    document.getElementById("setupAgain").addEventListener("click",()=>{
+      importCard.hidden=false;manualSetup.hidden=false;importCard.scrollIntoView({behavior:"smooth"});
+      setupInput.focus();
+    });
+    document.getElementById("copySetup").addEventListener("click",async()=>{
+      if(!privateSetupLink)return;
+      try{await navigator.clipboard.writeText(privateSetupLink);messageEl.textContent="Link kopiert.";}
+      catch{showError("Bitte kopiere den persönlichen Link aus der Nachricht, mit der du die App geöffnet hast.");}
+    });
+    document.getElementById("hideSetup").addEventListener("click",()=>{setupNote.hidden=true;privateSetupLink="";});
     document.getElementById("importStart").addEventListener("click",chooseFile);
     document.getElementById("importAgain").addEventListener("click",chooseFile);
     fileInput.addEventListener("change",async()=>{
@@ -361,18 +484,7 @@
       try{
         if(file.size>2000000)throw Error("Datei zu gross");
         const parsed=JSON.parse(await file.text());
-        if(parsed.format!=="reiseliste-local-v1" || !validList(parsed.sections))throw Error("Ungültige Liste");
-        const nextList=parsed.sections.map(s=>({title:s.title,items:[...s.items]}));
-        const sameList=JSON.stringify(nextList)===JSON.stringify(LIST);
-        if(LIST.length && (!sameList || parsed.state) && !confirm("Aktuelle Liste oder Häkchen durch diese Datei ersetzen?"))return;
-        const nextState=parsed.state?cleanState(parsed.state):(!LIST.length || sameList?state:{checked:{},closed:{}});
-        localStorage.setItem(LIST_KEY,JSON.stringify(nextList));
-        LIST=nextList;
-        state.checked=nextState.checked;state.closed=nextState.closed;
-        showError("");
-        saveState();
-        render();
-        messageEl.textContent="Deine Liste wurde lokal geladen.";
+        applyList(parsed);
       }catch(error){
         showError("Die Datei konnte nicht geladen oder gespeichert werden. Bitte wähle eine gültige Reiselisten-JSON-Datei.");
       }finally{fileInput.value="";}
@@ -402,6 +514,12 @@
     });
 
     render();
+    if(location.hash.startsWith("#reiseliste=")){
+      const fragment=location.hash;
+      // Remove the sensitive fragment from the address bar before handling it.
+      history.replaceState(null,"",location.pathname+location.search);
+      activate(fragment);
+    }
 
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js",{updateViaCache:"none"}).catch(error=>console.warn("Offline-Modus konnte nicht vorbereitet werden:",error)));

@@ -1,5 +1,5 @@
 const CACHE_PREFIX = "reiseliste-becca-";
-const CACHE = CACHE_PREFIX + "v3";
+const CACHE = CACHE_PREFIX + "v4";
 const SCOPE = new URL(self.registration.scope);
 const HOME = new URL("./", SCOPE).href;
 const SHELL = new URL("index.html", SCOPE).href;
